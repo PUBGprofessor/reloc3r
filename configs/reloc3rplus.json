@@ -1,0 +1,26 @@
+{
+  "dataset_root": "D:/project/doppelgangers-plusplus/data",
+  "pretrained": "siyan824/reloc3r-512",
+  "train_metadata": ["train_pairs_noflip.npy"],
+  "test_metadata": ["test_pairs.npy"],
+  "train_resolutions": [[512, 384], [512, 336], [512, 288], [512, 256], [512, 160]],
+  "test_resolution": [512, 336],
+  "aug_crop": 16,
+  "batch_size": 4,
+  "accum_iter": 2,
+  "epochs": 100,
+  "warmup_epochs": 20,
+  "lr": 0.0001,
+  "min_lr": 0.000001,
+  "weight_decay": 0.05,
+  "amp": false,
+  "num_workers": 0,
+  "seed": 777,
+  "head_config": {
+    "num_layers": 3,
+    "num_heads": 8,
+    "feedforward_dim": 2048,
+    "dropout": 0.1
+  },
+  "output_dir": "checkpoints/reloc3rplus"
+}

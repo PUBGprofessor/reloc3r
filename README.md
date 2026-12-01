@@ -19,6 +19,11 @@
   <div align="center"></div>
 </p>
 
+## Reloc3r+
+
+本项目新增的冻结主干视觉消歧分类器、DG++ 数据集读取、训练/评估和单对推理请参阅
+[RELOC3RPLUS.md](RELOC3RPLUS.md)。
+
 <p align="center">
   <a href="">
     <img src="./media/overview.png" alt="Teaser" width="100%">

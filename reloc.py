@@ -251,9 +251,9 @@ def translation_ray_consensus(centers, directions, candidate_names,
 # ---------------------------------------------------------------------------
 def main():
     parser = argparse.ArgumentParser(description='Reloc3r visual localization on Indoor (map/query).')
-    parser.add_argument('--map_dir', type=str, default=r'D:\Datasets\Indoor_map_51')
-    parser.add_argument('--query_dir', type=str, default=r'D:\Datasets\Indoor_query_38_38')
-    parser.add_argument('--output_dir', type=str, default=None,
+    parser.add_argument('--map_dir', type=str, default=r"D:\Datasets\Aachen-Day-Night\seed13_60pct\database")
+    parser.add_argument('--query_dir', type=str, default=r"D:\Datasets\Aachen-Day-Night\seed13_60pct\query")
+    parser.add_argument('--output_dir', type=str, default=r"D:\project\reloc3r\output\Aachen_seed13_60pct",
                         help='default: <repo>/output/Indoor')
     parser.add_argument('--img_reso', type=str, default='512', choices=['224', '512'])
     parser.add_argument('--image_resize', choices=['stretch', 'pad'], default='pad',
