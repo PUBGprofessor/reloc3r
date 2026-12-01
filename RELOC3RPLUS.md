@@ -20,9 +20,10 @@ Reloc3r-512 的实际配置是 patch size 16、Encoder 24 层/1024 维、Decoder
    feed-forward 2048、post-norm、ReLU、dropout 0.1。
 4. 对 token 做 max pooling，`Linear(768, 2)` 输出二分类 logits。
 
-输入 AB 和 BA 都会经过冻结主干。BA 的两个分支换回 AB 顺序后与 AB 结果平均，
-随后只对两个真正独立的 Decoder 分支投票；不会把数学上重复的 AB/BA 结果重复计
-权。多数类别取该类别的最大正类概率，平票取两票均值；推理默认阈值为 0.8。
+分类时只对 AB 执行一次冻结主干前向。已经验证交换输入后的对应关系为
+`AB.branch1 == BA.branch2`、`AB.branch2 == BA.branch1`，因此 BA 不再重复计算；
+直接使用 AB 的两个真正独立 Decoder 分支投票。多数类别取该类别的最大正类概率，
+平票取两票均值；推理默认阈值为 0.8。
 `Reloc3rPlus.forward(view1, view2)` 保留原始的 `(pose1, pose2)` 接口，分类
 使用 `classify` 或 `predict_matches`。
 
@@ -58,6 +59,11 @@ data/
 
 `Doppelgangers` 会检查 pair 的两张图片是否存在，并显式打印跳过数量。这样可以
 在只下载了 noflip/test 子集时做 smoke test；正式训练前应确认跳过数量为 0。
+正式复现建议在训练命令中加入 `--strict-data`，任何缺失图片都会立即停止，避免
+因为数据不完整而改变 DG++ 的 pair 数量。当前实现只返回 Reloc3rPlus 实际需要的
+`img`、`true_shape`、`instance` 和 `dopp_label`；DG++ 原始 loader 还生成 dummy
+depth、camera intrinsics、camera pose 和几何辅助字段，这些字段不参与 Reloc3rPlus
+的分类 loss，因此省略不会改变分类图像张量或标签。
 metadata 标签约定为 `0=doppelganger`、`1=true match`。GIF pair 与参考实现一样
 跳过。
 
@@ -79,7 +85,8 @@ python train_plus.py --config configs/reloc3rplus.json `
 
 参考 DG++ 的默认设置是 AdamW（`lr=1e-4`、`betas=(0.9,0.95)`、weight decay
 0.05）、20 epoch warmup、cosine decay、Focal loss（`gamma=1`）、batch 4 和
-accumulation 2。可用配置文件和命令行覆盖路径、分辨率、采样数以及 AMP：
+accumulation 2。两个对称 Decoder 分支的分类 loss 按 DG++ 的 `loss1 + loss2`
+相加，默认不使用 alpha 类别权重。可用配置文件和命令行覆盖路径、分辨率、采样数以及 AMP：
 
 ```powershell
 conda activate dl
@@ -105,9 +112,20 @@ python train_plus.py --config configs/reloc3rplus.json `
   --max-train-samples 2 --max-test-samples 2 --max-steps 1 --epochs 1 --no-amp
 ```
 
-输出目录保存 `config.json`、`log.jsonl` 和只含分类头参数的
-`checkpoint-last.pth`。加载 checkpoint 时仍需能访问 checkpoint 中记录的冻结
-Reloc3r 预训练权重；可用 `--pretrained` 覆盖该路径。
+输出目录保存 `config.json`、`log.jsonl`、只含分类头参数的
+`classifier-last.pth`，以及包含分类头、优化器、学习率 scheduler、AMP scaler 和
+训练进度的 `training-last.pth`。加载任一文件时都要能访问 checkpoint 中记录的
+冻结 Reloc3r 预训练权重；可用 `--pretrained` 覆盖该路径。`--checkpoint` 用于推理，
+`--resume` 用于断点续训。
+
+断点续训示例：
+
+```powershell
+python train_plus.py --config configs/reloc3rplus.json `
+  --resume checkpoints/reloc3rplus/training-last.pth `
+  --pretrained "C:\path\to\reloc3r-512-snapshot" `
+  --output-dir checkpoints/reloc3rplus
+```
 
 ## 评估与推理
 
@@ -115,14 +133,14 @@ Reloc3r 预训练权重；可用 `--pretrained` 覆盖该路径。
 
 ```powershell
 python train_plus.py --config configs/reloc3rplus.json `
-  --checkpoint checkpoints/reloc3rplus/checkpoint-last.pth `
+  --checkpoint checkpoints/reloc3rplus/classifier-last.pth `
   --pretrained "C:\path\to\reloc3r-512-snapshot" --eval-only
 ```
 
 对单个图片对输出两个 Decoder 票的概率和阈值结果，并可选输出原始 pose：
 
 ```powershell
-python infer_plus.py --checkpoint checkpoints/reloc3rplus/checkpoint-last.pth `
+python infer_plus.py --checkpoint checkpoints/reloc3rplus/classifier-last.pth `
   --image1 "C:\images\a.jpg" --image2 "C:\images\b.jpg" `
   --return-pose
 ```
@@ -131,7 +149,34 @@ python infer_plus.py --checkpoint checkpoints/reloc3rplus/checkpoint-last.pth `
 
 在 `conda dl` 的 CUDA 环境中使用本地 `siyan824/reloc3r-512` snapshot、224x224
 输入、noflip/test 各 2 个可用 pair 验证了：权重严格加载、13 组多层特征、共享头
-输出 `[B,2,2]`、Focal loss 反向传播、头部一次 AdamW 更新、冻结主干以及 checkpoint
-重新加载。当前环境的 noflip metadata 有部分图片尚未下载，脚本报告并跳过了缺失
+输出 `[B,2,2]`、Focal loss 反向传播、头部一次 AdamW 更新、冻结主干以及分类头和训练
+checkpoint 重新加载。当前环境的 noflip metadata 有部分图片尚未下载，脚本报告并跳过了缺失
 pair；正式复现应补齐数据后确认该计数为 0。无 CUDA 编译版 RoPE2D 时会使用
 Reloc3r 自带的 PyTorch fallback，结果接口不变但速度较慢。
+
+对称性和 pose 回归验证可重复运行：
+
+```powershell
+python scripts/verify_reloc3rplus.py `
+  --pretrained "C:\path\to\reloc3r-512-snapshot" --resolution 224 224
+```
+
+本次实际输出为 `feature_max_error=0.0`、`classifier_max_error=0.0`、
+`pose_max_error=0.0`、`classify_feature_calls=1`。
+
+## DDP 启动
+
+Linux/CUDA 多卡环境使用标准 `torchrun`：
+
+```bash
+torchrun --nproc_per_node=4 train_plus.py \
+  --config configs/reloc3rplus.json \
+  --pretrained /path/to/reloc3r-512 \
+  --output-dir checkpoints/reloc3rplus-ddp
+```
+
+每个进程使用独立 rank 的数据 sampler，只有 rank 0 写入日志和 checkpoint。Windows
+上的 PyTorch 发行版通常不编译 NCCL；此时脚本自动选择 Gloo。当前环境的
+`torch.distributed.run` launcher 在 rendezvous 阶段因 PyTorch TCPStore 的 libuv
+构建选项失败，因此实际验证采用等价的 rank/world-size 环境启动，DDP 单进程包装、
+数据分配和保存流程均正常；Linux 多 GPU 应使用上面的标准命令。

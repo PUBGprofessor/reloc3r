@@ -31,7 +31,9 @@ def prepare_image(path, resolution, rng=None, aug_crop=0, transform=ImgNorm):
     extra = rng.integers(0, aug_crop) if aug_crop > 1 else 0
     scale = max((np.array(target) + extra) / np.array(image.size)) + 1e-8
     size = np.floor(np.array(image.size) * scale).astype(int)
-    image = image.resize(tuple(size), Image.Resampling.LANCZOS)
+    # DG++ 的 rescale_image_depthmap：缩小时用 Lanczos，放大时用 Bicubic。
+    first_resample = Image.Resampling.LANCZOS if scale < 1 else Image.Resampling.BICUBIC
+    image = image.resize(tuple(size), first_resample)
     tw, th = target
     width, height = image.size
     if tw / width < th / height:
@@ -66,10 +68,11 @@ class Doppelgangers(Dataset, EasyDataset):
 
     def __init__(self, ROOT, split='train', trainon=('dg',), teston=('dg',),
                  resolution=(512, 336), metadata=None, aug_crop=0, seed=0,
-                 max_samples=None, color_jitter=None):
+                 max_samples=None, color_jitter=None, strict_files=False):
         self.root = Path(ROOT)
         self.split, self.seed, self.epoch = split, int(seed), 0
         self.aug_crop = int(aug_crop)
+        self.strict_files = bool(strict_files)
         self.transform = ColorJitter if (split == 'train' if color_jitter is None else color_jitter) else ImgNorm
         if len(resolution) == 2 and all(isinstance(x, int) for x in resolution):
             resolution = [resolution]
@@ -114,6 +117,10 @@ class Doppelgangers(Dataset, EasyDataset):
                 # 官方 metadata 可能比当前下载的图片归档更完整；保留可用 pair，
                 # 同时显式报告数量，避免训练跑到中途才因缺文件失败。
                 if not image1.is_file() or not image2.is_file():
+                    if self.strict_files:
+                        raise FileNotFoundError(
+                            f'配对图片不存在：{image1} 或 {image2}；'
+                            '请补齐 DG++ 数据，或关闭 strict_files 做 smoke test。')
                     missing_pairs += 1
                     file_missing += 1
                     continue

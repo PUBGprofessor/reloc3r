@@ -42,17 +42,34 @@ class SharedDoppelgangerHead(nn.Module):
 
 
 class FocalLoss(nn.Module):
-    """参考 DG++ 的 gamma=1、无类别权重配置；返回标量 loss。"""
+    """与 DG++ ``FocalLoss`` 相同的实现，默认 gamma=1、alpha=None。"""
 
-    def __init__(self, gamma=1.0):
+    def __init__(self, gamma=1.0, alpha=None, size_average=True):
         super().__init__()
         self.gamma = gamma
+        self.size_average = size_average
+        if isinstance(alpha, (float, int)):
+            alpha = [alpha, 1 - alpha]
+        if isinstance(alpha, list):
+            alpha = torch.tensor(alpha, dtype=torch.float32)
+        if alpha is None:
+            self.alpha = None
+        else:
+            self.register_buffer('alpha', alpha)
 
     def forward(self, logits, labels):
-        logpt = F.log_softmax(logits.float(), dim=-1).gather(
-            -1, labels.long().reshape(-1, 1)).squeeze(-1)
+        if logits.dim() > 2:
+            logits = logits.view(logits.size(0), logits.size(1), -1)
+            logits = logits.transpose(1, 2).contiguous().view(-1, logits.size(2))
+        target = labels.long().view(-1, 1)
+        logpt = F.log_softmax(logits.float(), dim=-1).gather(1, target).view(-1)
         # 参考实现将调制项 detach，保持其梯度逻辑，不改用另一种 focal 变体。
-        return (-((1 - logpt.detach().exp()) ** self.gamma) * logpt).mean()
+        pt = logpt.detach().exp()
+        if self.alpha is not None:
+            alpha = self.alpha.to(device=logits.device, dtype=logits.dtype)
+            logpt = logpt * alpha.gather(0, target.view(-1))
+        loss = -((1 - pt) ** self.gamma) * logpt
+        return loss.mean() if self.size_average else loss.sum()
 
 
 def aggregate_match_scores(logits):
@@ -69,12 +86,12 @@ def aggregate_match_scores(logits):
 
 
 def classification_loss(logits, labels, criterion=None):
-    """监督两个对称 Decoder 分支；交换顺序已在 classify 中对齐平均。"""
+    """监督两个对称 Decoder 分支，保持 DG++ 的 ``loss1 + loss2`` 标量定义。"""
     criterion = criterion if criterion is not None else FocalLoss()
     if logits.ndim != 3 or logits.shape[1:] != (2, 2):
         raise ValueError('分类输入必须为 [batch, 2, 2]')
     labels = labels.long().reshape(-1)
-    return sum(criterion(logits[:, i], labels) for i in range(2)) / 2
+    return sum(criterion(logits[:, i], labels) for i in range(2))
 
 
 def load_backbone(pretrained, backbone_config=None):
@@ -120,8 +137,21 @@ class Reloc3rPlus(nn.Module):
     @classmethod
     def from_checkpoint(cls, checkpoint, pretrained=None):
         ckpt = torch.load(checkpoint, map_location='cpu', weights_only=False)
-        if ckpt.get('format') != 'reloc3rplus-head-v1':
-            raise ValueError('不是 Reloc3rPlus 分类头 checkpoint')
+        if ckpt.get('format') not in (
+                'reloc3rplus-head-v1', 'reloc3rplus-classifier-v1',
+                'reloc3rplus-train-v1'):
+            raise ValueError('不是 Reloc3rPlus 分类头或训练 checkpoint')
+        model = cls.from_backbone_pretrained(
+            pretrained or ckpt['pretrained'], ckpt.get('backbone_config'), ckpt['head_config'])
+        model.classifier.load_state_dict(ckpt['classifier'], strict=True)
+        return model
+
+    @classmethod
+    def from_classifier_checkpoint(cls, checkpoint, pretrained=None):
+        """只加载推理用分类头文件，基础模型仍从 pretrained 独立加载。"""
+        ckpt = torch.load(checkpoint, map_location='cpu', weights_only=False)
+        if ckpt.get('format') != 'reloc3rplus-classifier-v1':
+            raise ValueError('不是 Reloc3rPlus 推理分类头文件')
         model = cls.from_backbone_pretrained(
             pretrained or ckpt['pretrained'], ckpt.get('backbone_config'), ckpt['head_config'])
         model.classifier.load_state_dict(ckpt['classifier'], strict=True)
@@ -133,7 +163,9 @@ class Reloc3rPlus(nn.Module):
         self.backbone.eval()
         return self
 
-    def forward(self, view1, view2):
+    def forward(self, view1, view2, classify=False, return_pose=False):
+        if classify:
+            return self.classify(view1, view2, return_pose=return_pose)
         with torch.no_grad():
             return self.backbone(view1, view2)
 
@@ -146,7 +178,7 @@ class Reloc3rPlus(nn.Module):
             features[0], positions[0], features[1], positions[1])
         return (list(dec1), list(dec2)), shapes
 
-    def _classify_order(self, view1, view2, return_pose=False):
+    def _classify_features(self, view1, view2, return_pose=False):
         features, shapes = self.extract_features(view1, view2)
         # 分类头使用 fp32，允许调用方只对冻结主干启用 AMP。
         device_type = features[0][0].device.type
@@ -161,16 +193,17 @@ class Reloc3rPlus(nn.Module):
                         for branch, shape in zip(features, shapes))
         return logits, poses
 
-    def classify(self, view1, view2, return_pose=False):
-        """计算 AB、BA 后对齐分支，只保留两个独立 Decoder 票。
+    # 保留内部旧名称，便于外部实验代码迁移；它现在只执行一次 AB 主干前向。
+    _classify_order = _classify_features
 
-        Reloc3r 的 Decoder 与分类头都共享参数，BA 的分支顺序与 AB 相反，
-        因而四个表面上的预测只有两个独立值。这里先将 BA 分支换回 AB
-        顺序并平均，再按两个 Decoder 分支执行 DG++ 的多数/平票聚合。
+    def classify(self, view1, view2, return_pose=False):
+        """单次 AB 主干前向，使用两个对称 Decoder 分支进行投票。
+
+        已验证交换输入时 ``AB.branch1 == BA.branch2``、
+        ``AB.branch2 == BA.branch1``。因此 BA 不再重复提取特征；调用方若需
+        显式验证对应关系，可使用 ``extract_features(view2, view1)``。
         """
-        logits_ab, poses = self._classify_order(view1, view2, return_pose)
-        logits_ba, _ = self._classify_order(view2, view1)
-        logits = (logits_ab + logits_ba.flip(1)) / 2
+        logits, poses = self._classify_features(view1, view2, return_pose)
         result = {'logits': logits, 'match_score': aggregate_match_scores(logits)}
         if return_pose:
             result['pose1'], result['pose2'] = poses

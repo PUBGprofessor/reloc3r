@@ -1,7 +1,7 @@
 {
   "dataset_root": "D:/project/doppelgangers-plusplus/data",
   "pretrained": "siyan824/reloc3r-512",
-  "train_metadata": ["train_pairs_noflip.npy"],
+  "train_metadata": ["train_pairs_noflip.npy", "train_pairs_megadepth.npy", "train_pairs_flip.npy"],
   "test_metadata": ["test_pairs.npy"],
   "train_resolutions": [[512, 384], [512, 336], [512, 288], [512, 256], [512, 160]],
   "test_resolution": [512, 336],
@@ -16,6 +16,7 @@
   "amp": false,
   "num_workers": 0,
   "seed": 777,
+  "strict_data": false,
   "head_config": {
     "num_layers": 3,
     "num_heads": 8,

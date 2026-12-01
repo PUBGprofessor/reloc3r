@@ -24,7 +24,7 @@ def main():
     if width < height or height <= 0 or width % 16 or height % 16:
         parser.error("resolution 须为宽>=高的16倍数")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = Reloc3rPlus.from_checkpoint(args.checkpoint, args.pretrained).to(device).eval()
+    model = Reloc3rPlus.from_classifier_checkpoint(args.checkpoint, args.pretrained).to(device).eval()
     views = []
     for path in (args.image1, args.image2):
         view = default_collate([prepare_image(path, args.resolution)])

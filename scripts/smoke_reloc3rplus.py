@@ -42,10 +42,10 @@ def main():
     assert pose1['pose'].shape == pose2['pose'].shape == (1, 4, 4)
     path = Path(args.checkpoint)
     path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({'format': 'reloc3rplus-head-v1', 'pretrained': args.pretrained,
+    torch.save({'format': 'reloc3rplus-classifier-v1', 'pretrained': args.pretrained,
                 'backbone_config': {}, 'head_config': {},
                 'classifier': model.classifier.state_dict()}, path)
-    restored = Reloc3rPlus.from_checkpoint(str(path)).to(device)
+    restored = Reloc3rPlus.from_classifier_checkpoint(str(path)).to(device)
     assert all(not parameter.requires_grad for parameter in restored.backbone.parameters())
     print(f'smoke_ok device={device} logits={tuple(result["logits"].shape)} '
           f'loss={loss.item():.6f} pose={tuple(pose1["pose"].shape)} checkpoint={path}')
