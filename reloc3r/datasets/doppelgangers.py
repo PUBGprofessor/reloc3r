@@ -17,10 +17,13 @@ def prepare_image(path, resolution, rng=None, aug_crop=0, transform=ImgNorm):
     """训练和推理共用的 DG++ 补边预处理，返回 Reloc3r view 字典。"""
     rng = np.random.default_rng(777) if rng is None else rng
     # imdecode + fromfile 支持 Windows Unicode 路径，颜色约定仍为 OpenCV RGB。
-    decoded = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
-    if decoded is None:
-        raise OSError(f'无法读取图片：{path}')
-    image = Image.fromarray(cv2.cvtColor(decoded, cv2.COLOR_BGR2RGB))
+    try:
+        with Image.open(path) as img:
+            image = img.convert("RGB")
+    except Exception as e:
+        raise OSError(
+            f"无法读取图片: {path}, error: {repr(e)}"
+        ) from e
     width, height = image.size
     cx, cy = width // 2, height // 2
     image = image.crop((0, 0, 2 * cx, 2 * cy))
@@ -64,6 +67,10 @@ class Doppelgangers(Dataset, EasyDataset):
         'train_pairs_flip.npy': 'train_set_flip',
         'train_pairs_noflip.npy': 'train_set_noflip',
         'test_pairs.npy': 'test_set',
+        # Cleaned metadata
+        "train_pairs_noflip_clean.npy": "train_set_noflip",
+        "train_pairs_flip_clean.npy": "train_set_flip",
+        "train_pairs_megadepth_clean.npy": "train_megadepth",
     }
 
     def __init__(self, ROOT, split='train', trainon=('dg',), teston=('dg',),

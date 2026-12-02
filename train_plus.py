@@ -187,6 +187,7 @@ def make_scheduler(optimizer, total_updates, warmup_updates, base_lr, min_lr):
 
 def train_one_epoch(model, loader, optimizer, scheduler, scaler, criterion, device,
                     epoch, cfg, update):
+    temp_time = time.time()
     model.train()
     loader.dataset.set_epoch(epoch)
     if hasattr(loader.sampler, "set_epoch"):
@@ -218,9 +219,10 @@ def train_one_epoch(model, loader, optimizer, scheduler, scaler, criterion, devi
             optimizer.zero_grad(set_to_none=True)
             update += 1
             scheduler.step()
-            if is_main_process():
+            if is_main_process() and (update % 100 == 0 or update == 1 or update == cfg["max_steps"]):
                 print(f"epoch={epoch + 1} update={update} loss={loss.item():.6f} "
-                      f"lr={optimizer.param_groups[0]['lr']:.3e} grad_norm={grad_norm.item():.4f}", flush=True)
+                      f"lr={optimizer.param_groups[0]['lr']:.3e} grad_norm={grad_norm.item():.4f} time={time.time() - temp_time:.2f}s", flush=True)
+                temp_time = time.time()
             if cfg["max_steps"] and update >= cfg["max_steps"]:
                 break
     return {"loss": running / max(1, batches), "lr": optimizer.param_groups[0]["lr"],
@@ -378,7 +380,20 @@ def main():
         optimizer, total_updates,
         cfg["warmup_epochs"] * steps_per_epoch,
         cfg["lr"], cfg["min_lr"])
-    scaler = torch.amp.GradScaler("cuda", enabled=bool(cfg["amp"] and device.type == "cuda"))
+    # scaler = torch.amp.GradScaler("cuda", enabled=bool(cfg["amp"] and device.type == "cuda"))
+    # 兼容版本：
+    amp_enabled = bool(cfg["amp"] and device.type == "cuda")
+
+    if hasattr(torch, "amp") and hasattr(torch.amp, "GradScaler"):
+        scaler = torch.amp.GradScaler(
+            "cuda",
+            enabled=amp_enabled
+        )
+    else:
+        scaler = torch.cuda.amp.GradScaler(
+            enabled=amp_enabled
+        )
+
     start_epoch, update = 0, 0
     if cfg.get("resume"):
         start_epoch, update, _saved_total = load_training_checkpoint(
