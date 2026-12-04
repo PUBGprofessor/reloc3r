@@ -140,10 +140,45 @@ python train_plus.py --config configs/reloc3rplus.json `
 对单个图片对输出两个 Decoder 票的概率和阈值结果，并可选输出原始 pose：
 
 ```powershell
-python infer_plus.py --checkpoint checkpoints/reloc3rplus/classifier-last.pth `
+python infer_plus.py --checkpoint checkpoints/reloc3rplus/classifier-5epoch.pth `
   --image1 "C:\images\a.jpg" --image2 "C:\images\b.jpg" `
-  --return-pose
+  --img_reso 512 --output_folder output\pair
 ```
+
+`infer_plus.py` 输出 `confidence`、两个分类分支的正类概率、`is_match` 和
+`pose2to1`。其中 `pose2to1` 是第二张图片到第一张图片的 4x4 相对位姿，平移
+方向已归一化；指定 `--output_folder` 时还会保存 `pose2to1.txt` 和 `result.json`。
+也可以使用 `--v1_path`、`--v2_path` 和 `--img_reso` 这组与 `wild_relpose.py`
+兼容的参数名。
+图片读取直接复用 `wild_relpose.py` 的 `load_images`：按长边缩放并中心裁剪到
+patch 尺寸的整数倍。对于竖图，只转置输入张量的高宽轴以满足网络的 landscape
+存储约定，同时保留竖屏 `true_shape`；不会通过 padding 或拉伸改变图像内容。
+
+整套 map/query 数据集定位使用 `reloc_plus.py`：
+
+```powershell
+python reloc_plus.py `
+  --map_dir "D:\Datasets\Aachen-Day-Night\colmap_out\database" `
+  --query_dir "D:\Datasets\Aachen-Day-Night\colmap_out\query" `
+  --checkpoint checkpoints\reloc3rplus\classifier-5epoch.pth `
+  --img_reso 512 --topk 5 --threshold 0.7 --pose_details
+```
+
+该流程先用全局描述子得到 top-K 候选，再用分类头的 `confidence` 做唯一的候选
+筛选，保留分数高于 `--threshold` 的 pair。随后默认继续执行与 `reloc.py` 相同的
+旋转 medoid 一致性筛选和平移射线一致性筛选，最后对两级筛选保留的候选调用运动
+平均。可用以下开关关闭对应阶段：
+
+```powershell
+python reloc_plus.py ... `
+  --rotation_threshold_deg 15 `
+  --translation_parallel_threshold_deg 5 `
+  --no_rotation_consensus `
+  --no_translation_consensus
+```
+
+`--rotation_consensus` 和 `--translation_consensus` 默认开启；关闭开关后仍会
+保留前面的分类头置信度筛选。每一级至少需要保留两个候选才能继续运动平均。
 
 ## 已完成的 smoke 验证
 

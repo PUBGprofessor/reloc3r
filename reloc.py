@@ -33,6 +33,8 @@ from reloc3r.utils.image import load_images
 from reloc3r.reloc3r_relpose import setup_reloc3r_relpose_model, inference_relpose
 from reloc3r.reloc3r_visloc import Reloc3rVisloc
 from reloc3r.utils.device import to_numpy
+from reloc3r.utils.pose_consensus import (rotation_consensus,
+                                          translation_ray_consensus)
 
 
 # ---------------------------------------------------------------------------
@@ -132,124 +134,10 @@ def translation_direction_error_deg(t_est, t_gt):
     return float(np.degrees(np.arccos(np.clip(cosine, -1.0, 1.0))))
 
 
-def rotation_consensus(rotations, threshold_deg=15.0):
-    """Return pairwise angular distances, the medoid, and its inlier mask."""
-    rotations = np.asarray(rotations, dtype=np.float64)
-    if rotations.ndim != 3 or rotations.shape[1:] != (3, 3):
-        raise ValueError('Expected candidate rotations with shape (N, 3, 3).')
-    if len(rotations) == 0 or not np.isfinite(rotations).all():
-        raise ValueError('Candidate rotations are empty or contain NaN/Inf.')
-
-    distances = np.zeros((len(rotations), len(rotations)), dtype=np.float64)
-    for i in range(len(rotations)):
-        for j in range(i + 1, len(rotations)):
-            relative = rotations[i].T @ rotations[j]
-            cosine = np.clip((np.trace(relative) - 1.0) / 2.0, -1.0, 1.0)
-            angle_deg = np.degrees(np.arccos(cosine))
-            distances[i, j] = distances[j, i] = angle_deg
-
-    medoid_idx = int(np.argmin(distances.sum(axis=1)))
-    inlier_mask = distances[medoid_idx] <= float(threshold_deg)
-    return distances, medoid_idx, inlier_mask
-
-
-def translation_ray_consensus(centers, directions, candidate_names,
-                              parallel_threshold_deg=5.0):
-    """Filter ray outliers using robust statistics of pairwise half-ray distances."""
-    centers = np.asarray(centers, dtype=np.float64)
-    directions = np.asarray(directions, dtype=np.float64)
-    count = len(centers)
-    if centers.shape != (count, 3) or directions.shape != (count, 3):
-        raise ValueError('Ray centers and directions must have shape (N, 3).')
-    if len(candidate_names) != count:
-        raise ValueError('Ray candidate names must match the candidate count.')
-    if not np.isfinite(centers).all() or not np.isfinite(directions).all():
-        raise ValueError('Ray centers or directions contain NaN/Inf.')
-    norms = np.linalg.norm(directions, axis=1)
-    if np.any(norms < 1e-12):
-        raise ValueError('Ray direction has near-zero length.')
-    directions = directions / norms[:, None]
-
-    distances = np.full((count, count), np.nan, dtype=np.float64)
-    angles = np.full((count, count), np.nan, dtype=np.float64)
-    skipped_pairs = []
-    for i in range(count):
-        for j in range(i + 1, count):
-            dot = float(np.clip(np.dot(directions[i], directions[j]), -1.0, 1.0))
-            angle_deg = float(np.degrees(np.arccos(np.clip(abs(dot), 0.0, 1.0))))
-            angles[i, j] = angles[j, i] = angle_deg
-            if angle_deg < parallel_threshold_deg:
-                skipped_pairs.append((i, j, angle_deg))
-                continue
-
-            # Minimize |(C_i + s*d_i) - (C_j + t*d_j)| with s,t >= 0.
-            # The unconstrained solution is valid when both parameters are
-            # forward; otherwise the constrained minimum lies on a boundary.
-            w = centers[i] - centers[j]
-            b = float(np.dot(directions[i], directions[j]))
-            rhs_i = -float(np.dot(directions[i], w))
-            rhs_j = float(np.dot(directions[j], w))
-            denom = 1.0 - b * b
-            candidates = [(0.0, 0.0)]
-            if denom > 1e-12:
-                s = (rhs_i + b * rhs_j) / denom
-                t = (rhs_j + b * rhs_i) / denom
-                if s >= 0.0 and t >= 0.0:
-                    candidates.append((s, t))
-            # Boundary minima: s=0, t=0, and their shared endpoint.
-            candidates.append((0.0, max(0.0, rhs_j)))
-            candidates.append((max(0.0, rhs_i), 0.0))
-            distances[i, j] = distances[j, i] = min(
-                np.linalg.norm(w + s * directions[i] - t * directions[j])
-                for s, t in candidates)
-
-    min_comparisons = max(2, int(np.ceil(0.5 * (count - 1))))
-    scores = np.full(count, np.nan, dtype=np.float64)
-    valid_counts = np.zeros(count, dtype=np.int32)
-    for i in range(count):
-        valid = np.isfinite(distances[i])
-        valid_counts[i] = int(valid.sum())
-        if valid_counts[i] >= min_comparisons:
-            scores[i] = float(np.median(distances[i, valid]))
-
-    score_valid = np.isfinite(scores)
-    inlier_mask = np.ones(count, dtype=bool)
-    median_score = mad = threshold = float('nan')
-    outlier_indices = []
-    if int(score_valid.sum()) >= 3:
-        median_score = float(np.median(scores[score_valid]))
-        mad = float(np.median(np.abs(scores[score_valid] - median_score)))
-        sigma = 1.4826 * mad
-        threshold = max(2.0 * median_score, median_score + 4.0 * sigma)
-        inlier_mask[score_valid] = scores[score_valid] <= threshold
-        outlier_indices = np.flatnonzero(~inlier_mask).tolist()
-        min_remaining = max(2, int(np.ceil(0.5 * count)))
-        if count - len(outlier_indices) < min_remaining:
-            inlier_mask[:] = True
-            outlier_indices = []
-    else:
-        sigma = float('nan')
-
-    details = {
-        'angles': angles,
-        'distances': distances,
-        'skipped_pairs': skipped_pairs,
-        'valid_counts': valid_counts,
-        'scores': scores,
-        'min_comparisons': min_comparisons,
-        'median': median_score,
-        'mad': mad,
-        'sigma': sigma,
-        'threshold': threshold,
-        'outlier_indices': outlier_indices,
-    }
-    return inlier_mask, details
-
-
 # ---------------------------------------------------------------------------
 # Localization
 # ---------------------------------------------------------------------------
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description='Reloc3r visual localization on Indoor (map/query).')
     parser.add_argument('--map_dir', type=str, default=r"D:\Datasets\Aachen-Day-Night\seed13_60pct\database")
     parser.add_argument('--query_dir', type=str, default=r"D:\Datasets\Aachen-Day-Night\seed13_60pct\query")
@@ -281,7 +169,7 @@ def main():
                         help='save per-query relative poses and final pose under output_dir/pose_details')
     parser.add_argument('--amp', type=int, default=0, choices=[0, 1],
                         help='use Automatic Mixed Precision (fp16)')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not np.isfinite(args.rotation_threshold_deg) or args.rotation_threshold_deg < 0:
         parser.error('--rotation_threshold_deg must be a finite non-negative number')
     if (not np.isfinite(args.translation_parallel_threshold_deg)
@@ -335,12 +223,16 @@ def main():
     # ---- image cache ----------------------------------------------------
     image_cache = {}
 
+    # 横屏沿用原缩放策略，竖屏图像按 Reloc3rPlus 的方式转置布局。
     def get_image(img_path):
         d = image_cache.get(img_path)
         if d is None:
             d = load_images([img_path], size=int(args.img_reso), verbose=False)[0]
-            _, _, height, width = d['img'].shape
-            if args.image_resize == 'stretch':
+            height, width = map(int, d['true_shape'][0])
+            if width < height:
+                # 竖屏图像沿用 Reloc3rPlus 的布局处理，不做补边或拉伸。
+                d['img'] = d['img'].swapaxes(-1, -2)
+            elif args.image_resize == 'stretch':
                 # Reloc3r expects square input; resize directly to the model resolution.
                 d['img'] = torch.nn.functional.interpolate(
                     d['img'], size=(int(args.img_reso), int(args.img_reso)),
